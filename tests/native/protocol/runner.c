@@ -131,6 +131,7 @@ static size_t g_status_update_count = 0;
 static char g_last_log_text[192];
 static char g_log_text[4096];
 static size_t g_log_i_count = 0;
+static uint8_t g_signed_private_wrapped[ZF_PRIVATE_KEY_LEN];
 #define TEST_STORAGE_MAX_FILE_SIZE 800
 typedef struct {
     bool in_use;
@@ -695,38 +696,29 @@ void zf_crypto_secure_zero(void *data, size_t size) {
     memset(data, 0, size);
 }
 
+/* Real hashes: a folding stub would map every 32-byte credential ID to itself. */
 void zf_crypto_sha256(const uint8_t *data, size_t size, uint8_t out[32]) {
-    memset(out, 0, 32);
-    for (size_t i = 0; i < size; ++i) {
-        out[i % 32] ^= data[i];
-    }
+    zf_crypto_sha256_concat(data, size, NULL, 0, out);
 }
 
 void zf_crypto_sha256_concat(const uint8_t *first, size_t first_size, const uint8_t *second,
                              size_t second_size, uint8_t out[32]) {
-    zf_crypto_sha256(first, first_size, out);
-    for (size_t i = 0; i < second_size; ++i) {
-        out[i % 32] ^= second[i];
+    ZfSha256Context sha;
+
+    zf_sha256_init(&sha);
+    zf_sha256_update(&sha, first, first_size);
+    if (second_size > 0U) {
+        zf_sha256_update(&sha, second, second_size);
     }
+    zf_sha256_finish(&sha, out);
 }
 
 bool zf_crypto_hmac_sha256_parts_with_scratch(ZfHmacSha256Scratch *scratch, const uint8_t *key,
                                               size_t key_len, const uint8_t *first,
                                               size_t first_size, const uint8_t *second,
                                               size_t second_size, uint8_t out[32]) {
-    UNUSED(scratch);
-    if (!key || !out || (first_size > 0U && !first) || (second_size > 0U && !second)) {
-        return false;
-    }
-
-    zf_crypto_sha256(key, key_len, out);
-    for (size_t i = 0; i < first_size; ++i) {
-        out[i % 32] ^= first[i];
-    }
-    for (size_t i = 0; i < second_size; ++i) {
-        out[i % 32] ^= second[i];
-    }
-    return true;
+    return zf_hmac_sha256_parts_with_scratch(scratch, key, key_len, first, first_size, second,
+                                             second_size, out);
 }
 
 bool zf_crypto_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t size,
@@ -857,7 +849,7 @@ bool zf_crypto_verify_hash_with_public_key(const uint8_t public_x[ZF_PUBLIC_KEY_
 
 bool zf_crypto_sign_hash(const ZfCredentialRecord *record, const uint8_t hash[32], uint8_t *out,
                          size_t out_capacity, size_t *out_len) {
-    UNUSED(record);
+    memcpy(g_signed_private_wrapped, record->private_wrapped, sizeof(g_signed_private_wrapped));
     UNUSED(hash);
     UNUSED(out_capacity);
     out[0] = 0xDE;
@@ -1332,6 +1324,8 @@ bool zf_u2f_adapter_is_available(const ZerofidoApp *app) {
     return app && g_u2f_adapter_init_ok;
 }
 
+#include "../../../src/crypto/sha256.c"
+#include "../../../src/crypto/hmac_sha256.c"
 #include "../../../src/zerofido_cbor.c"
 #include "../../../src/ctap/parse/shared.c"
 #include "../../../src/ctap/parse/get_assertion.c"
@@ -1443,6 +1437,7 @@ int main(void) {
     test_record_decode_rejects_partial_record();
     test_record_decode_accepts_complete_record();
     test_record_encode_accepts_large_resident_record_with_hmac_secret();
+    test_record_id_binding_round_trips_large_record();
     test_record_hmac_secret_storage_uses_wrapped_blob();
     test_record_decode_rejects_legacy_plaintext_hmac_secret_storage();
     test_record_decode_rejects_duplicate_hmac_secret_storage_fields();
@@ -1605,6 +1600,8 @@ int main(void) {
     test_make_credential_hmac_secret_round_trips_into_auth_data_and_store();
     test_get_assertion_hmac_secret_builds_protocol1_output();
     test_assertion_response_preserves_scratch_hmac_secret_extension();
+    test_non_discoverable_credential_needs_host_credential_id();
+    test_get_assertion_accepts_unbound_non_discoverable_record();
     test_make_credential_excluded_credential_returns_excluded_after_timeout();
     test_make_credential_exclude_list_hides_uv_required_credential_without_uv();
     test_make_credential_exclude_list_reveals_uv_required_credential_with_pin_auth();

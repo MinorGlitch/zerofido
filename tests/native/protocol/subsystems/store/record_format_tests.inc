@@ -251,6 +251,49 @@ static void test_record_encode_accepts_large_resident_record_with_hmac_secret(vo
     expect(encoded_size <= sizeof(buffer), "large resident hmac-secret record should fit buffer");
 }
 
+static void test_record_id_binding_round_trips_large_record(void) {
+    uint8_t buffer[ZF_STORE_RECORD_MAX_SIZE];
+    ZfCredentialRecord original = {0};
+    ZfCredentialRecord record = {0};
+    ZfCredentialRecord decoded = {0};
+    uint8_t wrong_id[ZF_CREDENTIAL_ID_LEN];
+    size_t encoded_size = 0;
+
+    fill_large_resident_hmac_secret_record(&original);
+    original.resident_key = false;
+    record = original;
+
+    expect(zf_store_bind_record_to_id(&record), "bind record to its credential ID");
+    expect(!zf_store_bind_record_to_id(&record), "a bound record should not be bound twice");
+    expect(zf_store_record_format_encode(&record, buffer, &encoded_size),
+           "largest bound record should encode");
+    expect(test_zf_record_decode(buffer, encoded_size, record.file_name, &decoded),
+           "bound record should decode");
+    expect(decoded.id_bound, "bound marker should survive storage");
+
+    memcpy(wrong_id, original.credential_id, sizeof(wrong_id));
+    wrong_id[0] ^= 1U;
+    expect(!zf_store_unbind_record(&decoded, wrong_id), "wrong credential ID should not unbind");
+    expect(!zf_store_unbind_record(&decoded, decoded.credential_id),
+           "stored digest should not unbind");
+    expect(memcmp(decoded.private_wrapped, original.private_wrapped, ZF_PRIVATE_KEY_LEN) != 0 &&
+               memcmp(decoded.hmac_secret_without_uv, original.hmac_secret_without_uv,
+                      ZF_HMAC_SECRET_LEN) != 0 &&
+               memcmp(decoded.hmac_secret_with_uv, original.hmac_secret_with_uv,
+                      ZF_HMAC_SECRET_LEN) != 0,
+           "every stored secret should be masked");
+
+    expect(zf_store_unbind_record(&decoded, original.credential_id),
+           "real credential ID should unbind");
+    expect(memcmp(decoded.credential_id, original.credential_id, ZF_CREDENTIAL_ID_LEN) == 0 &&
+               memcmp(decoded.private_wrapped, original.private_wrapped, ZF_PRIVATE_KEY_LEN) == 0 &&
+               memcmp(decoded.hmac_secret_without_uv, original.hmac_secret_without_uv,
+                      ZF_HMAC_SECRET_LEN) == 0 &&
+               memcmp(decoded.hmac_secret_with_uv, original.hmac_secret_with_uv,
+                      ZF_HMAC_SECRET_LEN) == 0,
+           "unbinding should restore the original ID and secrets");
+}
+
 static void test_record_hmac_secret_storage_uses_wrapped_blob(void) {
     uint8_t buffer[ZF_STORE_RECORD_MAX_SIZE];
     ZfCredentialRecord record = {0};

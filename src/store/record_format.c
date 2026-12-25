@@ -34,6 +34,9 @@
  * credential ID. The file name is part of validation: a record whose decoded
  * credential_id does not match its file name is rejected.
  *
+ * Records with ZfRecordKeyIdBound use SHA-256 of the credential ID instead, in
+ * both places, and hold secrets that cannot be used without the real ID.
+ *
  * Each credential also has a companion .counter floor file. It keeps
  * sign_count rollback detectable across record-file rewrites and interrupted
  * updates without embedding a second encrypted seal in the CBOR record.
@@ -61,6 +64,7 @@ enum {
     ZfRecordKeyHmacSecretWrapped = 15,
     ZfRecordKeyHmacSecretIv = 16,
     ZfRecordKeyCounterFloor = 17,
+    ZfRecordKeyIdBound = 18,
 };
 
 #define ZF_RECORD_HMAC_SECRET_STORAGE_LEN (ZF_HMAC_SECRET_LEN * 2U)
@@ -408,6 +412,10 @@ bool zf_store_record_format_encode(const ZfCredentialRecord *record, uint8_t *ou
         }
     }
 
+    if (record->id_bound) {
+        pairs++;
+    }
+
     bool ok =
         zf_cbor_encode_map(&enc, pairs) && zf_cbor_encode_uint(&enc, ZfRecordKeyVersion) &&
         zf_cbor_encode_uint(&enc, ZF_STORE_VERSION) &&
@@ -444,6 +452,9 @@ bool zf_store_record_format_encode(const ZfCredentialRecord *record, uint8_t *ou
              zf_cbor_encode_bytes(&enc, hmac_secret_wrapped, sizeof(hmac_secret_wrapped)) &&
              zf_cbor_encode_uint(&enc, ZfRecordKeyHmacSecretIv) &&
              zf_cbor_encode_bytes(&enc, hmac_secret_iv, sizeof(hmac_secret_iv));
+    }
+    if (ok && record->id_bound) {
+        ok = zf_cbor_encode_uint(&enc, ZfRecordKeyIdBound) && zf_cbor_encode_bool(&enc, true);
     }
 
     if (!ok) {
@@ -582,6 +593,8 @@ static bool zf_record_decode_field(ZfCborCursor *cursor, uint64_t key, ZfCredent
         return zf_record_decode_counter(cursor, &record->created_at);
     case ZfRecordKeyResidentKey:
         return zf_cbor_read_bool(cursor, &record->resident_key);
+    case ZfRecordKeyIdBound:
+        return zf_cbor_read_bool(cursor, &record->id_bound);
     case ZfRecordKeyCredProtect: {
         uint64_t raw = 0;
         if (!zf_cbor_read_uint(cursor, &raw) || !zf_ctap_cred_protect_value_is_valid(raw)) {

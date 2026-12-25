@@ -313,7 +313,11 @@ static bool zf_ctap_parse_credential_descriptor(ZfCborCursor *cursor,
             if (!descriptor || id_size == 0 || id_size > ZF_MAX_DESCRIPTOR_ID_LEN) {
                 return false;
             }
-            zf_crypto_sha256(id_ptr, id_size, descriptor->credential_id_digest);
+            if (id_size == ZF_CREDENTIAL_ID_LEN) {
+                memcpy(descriptor->credential_id, id_ptr, id_size);
+            } else {
+                zf_crypto_sha256(id_ptr, id_size, descriptor->credential_id);
+            }
             saw_id = true;
             continue;
         }
@@ -415,7 +419,7 @@ uint8_t zf_ctap_parse_pubkey_cred_params(ZfCborCursor *cursor, bool *es256_suppo
     return ZF_CTAP_SUCCESS;
 }
 
-/* Descriptor IDs are stored as SHA-256 digests in caller-provided storage. */
+/* Descriptor IDs are stored in caller-provided storage; see ZfCredentialDescriptor. */
 uint8_t zf_ctap_parse_descriptor_array(ZfCborCursor *cursor, ZfCredentialDescriptorList *list) {
     size_t items = 0;
 
@@ -441,8 +445,8 @@ uint8_t zf_ctap_parse_descriptor_array(ZfCborCursor *cursor, ZfCredentialDescrip
         }
         for (size_t i = 0; i < list->count; ++i) {
             const ZfCredentialDescriptor *existing = &list->entries[i];
-            if (memcmp(existing->credential_id_digest, parsed.credential_id_digest,
-                       sizeof(existing->credential_id_digest)) == 0) {
+            if (memcmp(existing->credential_id, parsed.credential_id,
+                       sizeof(existing->credential_id)) == 0) {
                 return ZF_CTAP_ERR_INVALID_PARAMETER;
             }
         }
@@ -453,25 +457,30 @@ uint8_t zf_ctap_parse_descriptor_array(ZfCborCursor *cursor, ZfCredentialDescrip
     return ZF_CTAP_SUCCESS;
 }
 
-bool zf_ctap_descriptor_list_contains_id(const ZfCredentialDescriptorList *list,
-                                         const uint8_t *credential_id, size_t credential_id_len) {
-    uint8_t credential_id_digest[ZF_DESCRIPTOR_ID_DIGEST_LEN];
+/*
+ * Returns the raw ID the host sent for a stored credential, or NULL. For an
+ * ID-bound credential the stored value is a digest, so only hashed descriptors
+ * are compared and the digest itself is not accepted as an ID.
+ */
+const uint8_t *zf_ctap_descriptor_list_find_id(const ZfCredentialDescriptorList *list,
+                                               const uint8_t *stored_id, size_t stored_id_len,
+                                               bool id_bound) {
+    uint8_t digest[ZF_CREDENTIAL_ID_LEN];
 
-    if (!list || !credential_id || list->count == 0 || credential_id_len == 0 ||
-        credential_id_len > ZF_CREDENTIAL_ID_LEN) {
-        return false;
+    if (!list || !stored_id || stored_id_len != ZF_CREDENTIAL_ID_LEN) {
+        return NULL;
     }
 
-    zf_crypto_sha256(credential_id, credential_id_len, credential_id_digest);
     for (size_t i = 0; i < list->count; ++i) {
-        const ZfCredentialDescriptor *entry = &list->entries[i];
-        if (memcmp(entry->credential_id_digest, credential_id_digest,
-                   sizeof(entry->credential_id_digest)) == 0) {
-            zf_crypto_secure_zero(credential_id_digest, sizeof(credential_id_digest));
-            return true;
+        const uint8_t *candidate = list->entries[i].credential_id;
+
+        if (id_bound) {
+            zf_crypto_sha256(candidate, ZF_CREDENTIAL_ID_LEN, digest);
+        }
+        if (memcmp(id_bound ? digest : candidate, stored_id, ZF_CREDENTIAL_ID_LEN) == 0) {
+            return candidate;
         }
     }
 
-    zf_crypto_secure_zero(credential_id_digest, sizeof(credential_id_digest));
-    return false;
+    return NULL;
 }

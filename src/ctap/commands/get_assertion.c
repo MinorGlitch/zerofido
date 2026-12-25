@@ -48,6 +48,7 @@ typedef struct {
     uint16_t matches[ZF_MAX_CREDENTIALS];
     ZfClientPinState pin_state;
     ZfCredentialRecord selected_record;
+    uint8_t requested_id[ZF_CREDENTIAL_ID_LEN];
     union {
         ZfCredentialDescriptor descriptors[ZF_MAX_ALLOW_LIST];
         ZfAssertionResponseScratch response;
@@ -128,12 +129,23 @@ static bool zf_ctap_selected_record_still_current_locked(ZerofidoApp *app, size_
 
 static size_t zf_ctap_resolve_assertion_matches_snapshot(ZerofidoApp *app,
                                                          const ZfGetAssertionRequest *request,
-                                                         bool uv_verified, uint16_t *matches) {
+                                                         bool uv_verified, uint16_t *matches,
+                                                         uint8_t *requested_id) {
     size_t match_count = 0;
 
     furi_mutex_acquire(app->ui_mutex, FuriWaitForever);
     match_count =
         zf_ctap_resolve_assertion_matches(app->storage, &app->store, request, uv_verified, matches);
+    if (match_count > 0) {
+        /* Record I/O reuses the allow-list scratch, so copy the ID out before it is gone. */
+        const ZfCredentialIndexEntry *entry = &app->store.records[matches[0]];
+        const uint8_t *id = zf_ctap_descriptor_list_find_id(
+            &request->allow_list, entry->credential_id, entry->credential_id_len, entry->id_bound);
+
+        if (id) {
+            memcpy(requested_id, id, ZF_CREDENTIAL_ID_LEN);
+        }
+    }
     furi_mutex_release(app->ui_mutex);
     return match_count;
 }
@@ -200,17 +212,27 @@ static uint8_t zf_ctap_load_and_prepare_assertion(
     ZerofidoApp *app, const ZfAssertionRequestData *request, const ZfClientPinState *pin_state,
     size_t record_index, bool user_present, bool uv_verified, bool include_user_details,
     bool include_count, size_t match_count, bool user_selected, bool include_user_selected,
-    ZfCredentialRecord *record, ZfCredentialIndexEntry *entry, uint8_t *store_io,
-    size_t store_io_size, ZfAssertionResponseScratch *response_scratch, uint32_t *next_sign_count,
-    uint8_t *out, size_t out_capacity, size_t *out_len) {
+    const uint8_t *requested_id, ZfCredentialRecord *record, ZfCredentialIndexEntry *entry,
+    uint8_t *store_io, size_t store_io_size, ZfAssertionResponseScratch *response_scratch,
+    uint32_t *next_sign_count, uint8_t *out, size_t out_capacity, size_t *out_len) {
     if (!zf_ctap_load_assertion_record(app, record_index, request->rp_id, record, entry, store_io,
                                        store_io_size)) {
         return ZF_CTAP_ERR_NO_CREDENTIALS;
     }
-    return zf_prepare_assertion_response(request, pin_state, record, user_present, uv_verified,
-                                         include_user_details, include_count, match_count,
-                                         user_selected, include_user_selected, next_sign_count,
-                                         response_scratch, out, out_capacity, out_len);
+
+    bool id_bound = record->id_bound;
+    if (id_bound && !zf_store_unbind_record(record, requested_id)) {
+        return ZF_CTAP_ERR_NO_CREDENTIALS;
+    }
+    uint8_t status = zf_prepare_assertion_response(
+        request, pin_state, record, user_present, uv_verified, include_user_details, include_count,
+        match_count, user_selected, include_user_selected, next_sign_count, response_scratch, out,
+        out_capacity, out_len);
+    /* The counter update may rewrite the record file, so it must see the bound form. */
+    if (id_bound && !zf_store_bind_record_to_id(record)) {
+        return ZF_CTAP_ERR_OTHER;
+    }
+    return status;
 }
 
 static uint8_t zf_ctap_finish_assertion(ZerofidoApp *app, ZfTransportSessionId session_id,
@@ -233,8 +255,8 @@ static uint8_t zf_ctap_finish_assertion(ZerofidoApp *app, ZfTransportSessionId s
     *maintenance_acquired = true;
 
     if (resolve_match) {
-        match_count =
-            zf_ctap_resolve_assertion_matches_snapshot(app, request, uv_verified, scratch->matches);
+        match_count = zf_ctap_resolve_assertion_matches_snapshot(
+            app, request, uv_verified, scratch->matches, scratch->requested_id);
         if (match_count == 0) {
             return ZF_CTAP_ERR_NO_CREDENTIALS;
         }
@@ -248,9 +270,9 @@ static uint8_t zf_ctap_finish_assertion(ZerofidoApp *app, ZfTransportSessionId s
     status = zf_ctap_load_and_prepare_assertion(
         app, &request->assertion, &scratch->pin_state, record_index, user_present, uv_verified,
         include_user_details, include_count, match_count, include_user_selected,
-        include_user_selected, &scratch->selected_record, &selected_entry, scratch->work.store_io,
-        sizeof(scratch->work.store_io), &scratch->work.response, &next_sign_count, out,
-        out_capacity, out_len);
+        include_user_selected, scratch->requested_id, &scratch->selected_record, &selected_entry,
+        scratch->work.store_io, sizeof(scratch->work.store_io), &scratch->work.response,
+        &next_sign_count, out, out_capacity, out_len);
     if (status != ZF_CTAP_SUCCESS) {
         return status;
     }
@@ -360,7 +382,8 @@ uint8_t zf_ctap_handle_get_assertion(ZerofidoApp *app, ZfTransportSessionId sess
         goto cleanup;
     }
 
-    match_count = zf_ctap_resolve_assertion_matches_snapshot(app, request, uv_verified, matches);
+    match_count = zf_ctap_resolve_assertion_matches_snapshot(app, request, uv_verified, matches,
+                                                             scratch->requested_id);
     ZF_CTAP_GA_DIAG("matches");
 
     if (!uses_allow_list && match_count > 1) {

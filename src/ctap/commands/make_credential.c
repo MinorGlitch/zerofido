@@ -249,6 +249,12 @@ uint8_t zf_ctap_handle_make_credential(ZerofidoApp *app, ZfTransportSessionId se
         goto cleanup;
     }
 
+    /* The response already carries the raw ID; from here on only its digest is kept. */
+    if (!resident_key && !zf_store_bind_record_to_id(&scratch->record)) {
+        status = ZF_CTAP_ERR_OTHER;
+        goto cleanup;
+    }
+
     ZF_CTAP_MC_DIAG("store write");
     bool wrote = zf_store_write_record_file_with_buffer(app->storage, &scratch->record,
                                                         scratch->work.io.store_io,
