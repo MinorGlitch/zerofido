@@ -70,7 +70,6 @@
 #define ZF_ASSEMBLY_TIMEOUT_MS 3000
 
 #define ZF_CREDENTIAL_ID_LEN 32
-#define ZF_DESCRIPTOR_ID_DIGEST_LEN 32
 #define ZF_MAX_DESCRIPTOR_ID_LEN 1023
 #define ZF_PRIVATE_KEY_LEN 32
 #define ZF_PUBLIC_KEY_LEN 32
@@ -187,10 +186,15 @@ enum {
  * Full credential records are the durable signing objects. Index entries are a
  * privacy-preserving, compact projection used for lookup and UI lists; production
  * builds hash RP IDs and keep only short display labels in RAM.
+ *
+ * When id_bound is set, credential_id holds SHA-256 of the real credential ID
+ * and the private key and hmac-secret values are masked with a key derived from
+ * it. The real ID then exists only on the host side.
  */
 typedef struct {
     bool in_use;
     bool resident_key;
+    bool id_bound;
     char file_name[80];
     uint32_t storage_version;
     uint8_t credential_id[ZF_CREDENTIAL_ID_LEN];
@@ -215,6 +219,7 @@ typedef struct {
 typedef struct {
     bool in_use;
     bool resident_key;
+    bool id_bound;
 #ifdef ZF_HOST_TEST
     char file_name[80];
 #endif
@@ -270,9 +275,13 @@ typedef struct {
     ZfAssertionRequestData request;
 } ZfAssertionQueue;
 
-/* Descriptor lists reference caller-owned scratch storage for parsed ID hashes. */
+/*
+ * Descriptor lists reference caller-owned scratch storage. IDs of our own length
+ * are kept verbatim because ID-bound records need the raw ID; any other length
+ * can never match and is reduced to a SHA-256 digest for duplicate detection.
+ */
 typedef struct {
-    uint8_t credential_id_digest[ZF_DESCRIPTOR_ID_DIGEST_LEN];
+    uint8_t credential_id[ZF_CREDENTIAL_ID_LEN];
 } ZfCredentialDescriptor;
 
 typedef struct {

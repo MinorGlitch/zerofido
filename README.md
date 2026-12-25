@@ -110,6 +110,12 @@ ZeroFIDO includes an on-device Settings screen.
   Flipper crypto enclave unique key and a per-record IV. App storage still contains the metadata
   needed to find and use credentials, including relying-party IDs, user fields, public keys, wrapped
   private keys, IVs, and counters.
+- The enclave key is available to every app on the same Flipper, so another app can unwrap a
+  discoverable passkey's private key from app storage without the PIN.
+- Non-discoverable credentials (for example `pam_u2f`) are also bound to their credential ID, which
+  is returned to the host and not stored on the Flipper. Someone who obtains the ID from the host or
+  website, or replaces the ZeroFIDO app itself, can still bypass this. Credentials registered with
+  0.8 or earlier are not bound until they are registered again.
 - Counter floor files and PIN retry state are sealed with the same Flipper crypto APIs. ZeroFIDO
   protects key material and rollback-sensitive state; it does not encrypt the whole app directory.
 - Attestation is local software attestation, not hardware-backed vendor provenance, and ZeroFIDO is

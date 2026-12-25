@@ -189,6 +189,7 @@ void zf_store_index_entry_from_record(const ZfCredentialRecord *record,
     memset(entry, 0, sizeof(*entry));
     entry->in_use = record->in_use;
     entry->resident_key = record->resident_key;
+    entry->id_bound = record->id_bound;
 #ifdef ZF_HOST_TEST
     memcpy(entry->file_name, record->file_name, sizeof(entry->file_name));
 #endif
@@ -271,6 +272,69 @@ bool zf_store_prepare_credential(ZfCredentialRecord *record, const char *rp_id,
                              sizeof(record->hmac_secret_without_uv));
     furi_hal_random_fill_buf(record->hmac_secret_with_uv, sizeof(record->hmac_secret_with_uv));
     record->in_use = true;
+    return true;
+}
+
+/* XOR is its own inverse, so the same call masks and unmasks. */
+static bool zf_store_mask_record_secrets(ZfCredentialRecord *record,
+                                         const uint8_t credential_id[ZF_CREDENTIAL_ID_LEN]) {
+    uint8_t *const secrets[] = {record->private_wrapped, record->hmac_secret_without_uv,
+                                record->hmac_secret_with_uv};
+    uint8_t mask[32];
+    bool ok = true;
+
+    _Static_assert(ZF_PRIVATE_KEY_LEN == sizeof(mask) && ZF_HMAC_SECRET_LEN == sizeof(mask),
+                   "masks cover whole secrets");
+
+    for (uint8_t label = 0; ok && label < sizeof(secrets) / sizeof(secrets[0]); ++label) {
+        ok =
+            zf_crypto_hmac_sha256(credential_id, ZF_CREDENTIAL_ID_LEN, &label, sizeof(label), mask);
+        for (size_t i = 0; ok && i < sizeof(mask); ++i) {
+            secrets[label][i] ^= mask[i];
+        }
+    }
+
+    zf_crypto_secure_zero(mask, sizeof(mask));
+    return ok;
+}
+
+bool zf_store_bind_record_to_id(ZfCredentialRecord *record) {
+    uint8_t credential_id[ZF_CREDENTIAL_ID_LEN];
+    bool ok = false;
+
+    if (!record || record->id_bound) {
+        return false;
+    }
+
+    memcpy(credential_id, record->credential_id, sizeof(credential_id));
+    ok = zf_store_mask_record_secrets(record, credential_id);
+    if (ok) {
+        zf_crypto_sha256(credential_id, sizeof(credential_id), record->credential_id);
+        zf_store_record_format_hex_encode(record->credential_id, record->credential_id_len,
+                                          record->file_name);
+        record->id_bound = true;
+    }
+
+    zf_crypto_secure_zero(credential_id, sizeof(credential_id));
+    return ok;
+}
+
+bool zf_store_unbind_record(ZfCredentialRecord *record,
+                            const uint8_t credential_id[ZF_CREDENTIAL_ID_LEN]) {
+    uint8_t digest[ZF_CREDENTIAL_ID_LEN];
+
+    if (!record || !record->id_bound || !credential_id) {
+        return false;
+    }
+
+    zf_crypto_sha256(credential_id, ZF_CREDENTIAL_ID_LEN, digest);
+    if (memcmp(digest, record->credential_id, sizeof(digest)) != 0 ||
+        !zf_store_mask_record_secrets(record, credential_id)) {
+        return false;
+    }
+
+    memcpy(record->credential_id, credential_id, ZF_CREDENTIAL_ID_LEN);
+    record->id_bound = false;
     return true;
 }
 
@@ -408,6 +472,7 @@ static bool zf_store_load_record_internal_with_buffer(Storage *storage,
     memset(out_record, 0, sizeof(*out_record));
     out_record->in_use = entry->in_use;
     out_record->resident_key = entry->resident_key;
+    out_record->id_bound = entry->id_bound;
     strncpy(out_record->file_name, file_name, sizeof(out_record->file_name) - 1);
     out_record->file_name[sizeof(out_record->file_name) - 1] = '\0';
     memcpy(out_record->credential_id, entry->credential_id, sizeof(out_record->credential_id));

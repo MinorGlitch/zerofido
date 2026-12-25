@@ -177,8 +177,8 @@ static void test_get_assertion_parse_accepts_oversized_descriptor_id(void) {
     expect(request.allow_list.count == 1, "oversized descriptor id should be counted");
     expect(zf_ctap_request_uses_allow_list(&request),
            "oversized public-key descriptor should still make an allow-list request");
-    expect(!zf_ctap_descriptor_list_contains_id(&request.allow_list, oversized_id,
-                                                ZF_CREDENTIAL_ID_LEN),
+    expect(!zf_ctap_descriptor_list_find_id(&request.allow_list, oversized_id, ZF_CREDENTIAL_ID_LEN,
+                                            false),
            "oversized descriptor id should not match by truncated bytes");
 }
 
@@ -1053,8 +1053,8 @@ static void test_make_credential_parse_accepts_oversized_exclude_id(void) {
                ZF_CTAP_SUCCESS,
            "oversized exclude id should be accepted");
     expect(request.exclude_list.count == 1, "oversized exclude id should be counted");
-    expect(!zf_ctap_descriptor_list_contains_id(&request.exclude_list, oversized_id,
-                                                ZF_CREDENTIAL_ID_LEN),
+    expect(!zf_ctap_descriptor_list_find_id(&request.exclude_list, oversized_id,
+                                            ZF_CREDENTIAL_ID_LEN, false),
            "oversized exclude id should not match by truncated bytes");
 }
 

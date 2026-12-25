@@ -1650,6 +1650,147 @@ static void test_assertion_response_preserves_scratch_hmac_secret_extension(void
            "assertion response hmac-secret output should match credential secret HMAC");
 }
 
+static bool test_storage_contains(const uint8_t *needle, size_t needle_len) {
+    char needle_hex[ZF_CREDENTIAL_ID_LEN * 2 + 1];
+
+    zf_store_record_format_hex_encode(needle, needle_len, needle_hex);
+    for (size_t i = 0; i < sizeof(g_storage_files) / sizeof(g_storage_files[0]); ++i) {
+        const TestStorageFile *slot = &g_storage_files[i];
+
+        if (!slot->exists) {
+            continue;
+        }
+        if (strstr(slot->path, needle_hex)) {
+            return true;
+        }
+        for (size_t j = 0; j + needle_len <= slot->size; ++j) {
+            if (memcmp(&slot->data[j], needle, needle_len) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static uint8_t test_get_assertion_with_id(ZerofidoApp *app, const uint8_t *id) {
+    uint8_t request[256];
+    uint8_t response[512];
+    const uint8_t *response_id = NULL;
+    size_t response_id_len = 0;
+
+    memset(g_signed_private_wrapped, 0, sizeof(g_signed_private_wrapped));
+    size_t response_len =
+        zerofido_handle_ctap2(app, 0x01020304, request,
+                              encode_get_assertion_ctap_request_with_allow_list(
+                                  request, sizeof(request), id, ZF_CREDENTIAL_ID_LEN),
+                              response, sizeof(response));
+
+    expect(response_len >= 1, "GetAssertion should return a status");
+    if (response[0] == ZF_CTAP_SUCCESS) {
+        expect(parse_assertion_response_credential_id(response + 1, response_len - 1, &response_id,
+                                                      &response_id_len) &&
+                   response_id_len == ZF_CREDENTIAL_ID_LEN &&
+                   memcmp(response_id, id, ZF_CREDENTIAL_ID_LEN) == 0,
+               "GetAssertion should return the ID the host sent");
+    }
+    return response[0];
+}
+
+static void test_non_discoverable_credential_needs_host_credential_id(void) {
+    Storage storage = {0};
+    ZerofidoApp app = {0};
+    ZfCredentialIndexEntry app_store_records[ZF_MAX_CREDENTIALS] = {0};
+    FuriMutex ui_mutex = {0};
+    uint8_t request[256];
+    uint8_t response[512];
+    uint8_t id[ZF_CREDENTIAL_ID_LEN];
+    uint8_t id_digest[ZF_CREDENTIAL_ID_LEN];
+    uint8_t private_wrapped[ZF_PRIVATE_KEY_LEN];
+    size_t response_len = 0;
+
+    test_storage_reset();
+    app.store.records = app_store_records;
+    app.storage = &storage;
+    app.ui_mutex = &ui_mutex;
+    /* Values produced by the random and key generation stubs. */
+    memset(id, 0xA5, sizeof(id));
+    memset(private_wrapped, 0x33, sizeof(private_wrapped));
+    zf_crypto_sha256(id, sizeof(id), id_digest);
+
+    response_len = zerofido_handle_ctap2(
+        &app, 0x01020304, request, encode_make_credential_ctap_request(request, sizeof(request)),
+        response, sizeof(response));
+    expect(response_len > 1 && response[0] == ZF_CTAP_SUCCESS,
+           "non-discoverable makeCredential should succeed");
+    expect(!test_storage_contains(id, sizeof(id)), "raw credential ID should not be stored");
+    expect(!test_storage_contains(private_wrapped, sizeof(private_wrapped)),
+           "device-key-only wrapped private key should not be stored");
+
+    app.store.count = 0;
+    expect(test_zf_store_init(&storage, &app.store) && app.store.count == 1,
+           "bound credential should reload");
+    expect(memcmp(app.store.records[0].credential_id, id_digest, sizeof(id_digest)) == 0,
+           "index should hold only the credential ID digest");
+
+    expect(test_get_assertion_with_id(&app, id_digest) == ZF_CTAP_ERR_NO_CREDENTIALS,
+           "stored digest should not work as a credential ID");
+
+    /* Cross the counter reservation window so that the record file is rewritten. */
+    for (size_t i = 0; i < ZF_COUNTER_RESERVATION_WINDOW + 2U; ++i) {
+        expect(test_get_assertion_with_id(&app, id) == ZF_CTAP_SUCCESS,
+               "host credential ID should authenticate");
+        expect(memcmp(g_signed_private_wrapped, private_wrapped, sizeof(private_wrapped)) == 0,
+               "host credential ID should recover the private key");
+        expect(!test_storage_contains(id, sizeof(id)) &&
+                   !test_storage_contains(private_wrapped, sizeof(private_wrapped)),
+               "counter updates should keep the record bound");
+    }
+
+    app.store.count = 0;
+    expect(test_zf_store_init(&storage, &app.store) && app.store.count == 1 &&
+               test_get_assertion_with_id(&app, id) == ZF_CTAP_SUCCESS,
+           "rewritten bound credential should reload and authenticate");
+
+    response_len = zerofido_handle_ctap2(
+        &app, 0x01020304, request,
+        encode_make_credential_ctap_request_with_pin_auth(
+            request, sizeof(request), false, false, false, NULL, 0, false, true, id, sizeof(id)),
+        response, sizeof(response));
+    expect(response_len == 1 && response[0] == ZF_CTAP_ERR_CREDENTIAL_EXCLUDED,
+           "excludeList should recognize a bound credential");
+
+    response_len = zerofido_handle_ctap2(&app, 0x01020304, request,
+                                         encode_make_credential_ctap_request_with_pin_auth(
+                                             request, sizeof(request), false, false, false, NULL, 0,
+                                             false, true, id_digest, sizeof(id_digest)),
+                                         response, sizeof(response));
+    expect(response[0] == ZF_CTAP_SUCCESS, "excludeList should not match the stored digest");
+}
+
+static void test_get_assertion_accepts_unbound_non_discoverable_record(void) {
+    Storage storage = {0};
+    ZerofidoApp app = {0};
+    ZfCredentialIndexEntry app_store_records[ZF_MAX_CREDENTIALS] = {0};
+    FuriMutex ui_mutex = {0};
+    ZfCredentialRecord record = {0};
+
+    test_storage_reset();
+    app.store.records = app_store_records;
+    app.storage = &storage;
+    app.ui_mutex = &ui_mutex;
+    expect(zf_store_prepare_credential(&record, "example.com", (const uint8_t *)"user-1", 6,
+                                       "alice", "Alice", false) &&
+               zf_crypto_generate_credential_keypair(&record) &&
+               test_zf_store_record_format_write_record(&storage, &record) &&
+               test_zf_store_init(&storage, &app.store) && app.store.count == 1,
+           "store a record written before ID binding existed");
+
+    expect(test_get_assertion_with_id(&app, record.credential_id) == ZF_CTAP_SUCCESS,
+           "earlier records should keep working");
+    expect(memcmp(g_signed_private_wrapped, record.private_wrapped, ZF_PRIVATE_KEY_LEN) == 0,
+           "earlier records should sign with their stored key");
+}
+
 static void test_make_credential_excluded_credential_returns_excluded_after_timeout(void) {
     Storage storage = {0};
     ZerofidoApp app = {0};

@@ -75,8 +75,8 @@ bool zf_ctap_store_entry_matches_descriptor_list(const ZfCredentialIndexEntry *e
                                                  const void *context) {
     const ZfCredentialDescriptorList *list = context;
 
-    return entry && zf_ctap_descriptor_list_contains_id(list, entry->credential_id,
-                                                        entry->credential_id_len);
+    return entry && zf_ctap_descriptor_list_find_id(list, entry->credential_id,
+                                                    entry->credential_id_len, entry->id_bound);
 }
 
 /*
@@ -136,7 +136,7 @@ static bool zf_ctap_credential_is_allowed_by_cred_protect(const ZfGetAssertionRe
 
 /*
  * Resolve candidate credentials, then apply credProtect visibility. allowList
- * narrows candidates by descriptor digest; otherwise all RP matches are
+ * narrows candidates by descriptor ID; otherwise all RP matches are
  * considered. UV_REQUIRED credentials are hidden unless UV is verified.
  */
 size_t zf_ctap_resolve_assertion_matches(Storage *storage, ZfCredentialStore *store,
